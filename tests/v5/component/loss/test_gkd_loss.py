@@ -56,6 +56,32 @@ def test_chunking_does_not_change_the_result():
         float(jsd_loss(student, teacher, 0.5, chunk_size=512)), rel=1e-6)
 
 
+@pytest.mark.parametrize('beta', [0., 0.5, 1.])
+def test_uneven_chunks_avoid_repeated_full_logits_gradients(beta):
+    """Each chunk should contribute its own rows without scattering into a full-size tensor."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class CountFullSlices(TorchDispatchMode):
+        count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.slice_backward.default and tuple(args[1]) == student.shape:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    generator = torch.Generator().manual_seed(0)
+    student = torch.randn(7, 13, generator=generator, requires_grad=True)
+    teacher = torch.randn(7, 13, generator=generator)
+    reference = jsd_loss(student, teacher, beta, chunk_size=7)
+    expected = torch.autograd.grad(reference, student)[0]
+    loss = jsd_loss(student, teacher, beta, chunk_size=2)
+    with CountFullSlices() as mode:
+        actual = torch.autograd.grad(loss, student)[0]
+    torch.testing.assert_close(loss, reference)
+    torch.testing.assert_close(actual, expected)
+    assert mode.count <= 1
+
+
 def test_default_kl_div_is_kl_of_target_given_input():
     input_log = _log_softmax(torch.tensor([[0.2, -0.5, 1.0]]))
     target_log = _log_softmax(torch.tensor([[-1.0, 0.3, 2.0]]))

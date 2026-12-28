@@ -130,10 +130,11 @@ def jsd_loss(
     else:
         beta_t = log_beta = log_1_minus_beta = None
 
-    for start in range(0, N, chunk_size):
-        end = min(start + chunk_size, N)
-        s_log = log_softmax_fn(s_logits[start:end])
-        t_log = log_softmax_fn(t_logits[start:end])
+    # Separate slices each build a full [N, D] gradient in backward.
+    # Split once so autograd joins the per-chunk gradients in one pass.
+    for s_chunk, t_chunk in zip(s_logits.split(chunk_size), t_logits.split(chunk_size), strict=True):
+        s_log = log_softmax_fn(s_chunk)
+        t_log = log_softmax_fn(t_chunk)
 
         if beta == 0:
             jsd = kl_div_fn(s_log, t_log)
